@@ -391,8 +391,8 @@ void PVRSRVCommonConnectionDisconnect(void *pvDataPtr)
 		 * signalled by the device MISR */
 		psConnectionData->sCleanupThreadFn.bDependsOnHW = IMG_TRUE;
 		psConnectionData->sCleanupThreadFn.psDevNode = psDevNode;
-		CLEANUP_THREAD_SET_RETRY_COUNT(&psConnectionData->sCleanupThreadFn,
-		                               CLEANUP_THREAD_RETRY_COUNT_DEFAULT);
+		CLEANUP_THREAD_SET_RETRY_TIMEOUT(&psConnectionData->sCleanupThreadFn,
+		                                 IMG_UINT32_C(300000)); /* 5 min. */
 		PVRSRVCleanupThreadAddWork(psDevNode, &psConnectionData->sCleanupThreadFn);
 	}
 }
