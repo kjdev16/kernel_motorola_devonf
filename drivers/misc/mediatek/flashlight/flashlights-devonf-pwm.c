@@ -50,6 +50,7 @@
 #define FLASH_FIRE_LOW_MAXCURRENT       260
 #define DEVONF_LEVEL_NUM                26
 #define DEVONF_LEVEL_TORCH              7
+static int devonf_current_level = 0;
 
 enum devonf_flash_opcode {
     DEVONF_FLASH_OP_NULL,
@@ -394,6 +395,19 @@ static int devonf_ioctl(unsigned int cmd, unsigned long arg)
     channel = fl_arg->channel;
 
     switch (cmd) {
+    case FLASH_IOC_GET_DUTY_NUMBER:
+        pr_debug("FLASH_IOC_GET_DUTY_NUMBER(%d)\n", channel);
+        fl_arg->arg = DEVONF_LEVEL_NUM;
+        break;
+    case FLASH_IOC_GET_MAX_TORCH_DUTY:
+        pr_debug("FLASH_IOC_GET_MAX_TORCH_DUTY(%d)\n", channel);
+        fl_arg->arg = DEVONF_LEVEL_TORCH - 1;
+        break;
+    case FLASH_IOC_GET_CURRENT_TORCH_DUTY:
+        pr_debug("FLASH_IOC_GET_CURRENT_TORCH_DUTY(%d): %d\n",
+                channel, devonf_current_level);
+        fl_arg->arg = devonf_current_level;
+        break;
     case FLASH_IOC_SET_TIME_OUT_TIME_MS:
         pr_debug("FLASH_IOC_SET_TIME_OUT_TIME_MS(%d): %d\n",
                 channel, (int)fl_arg->arg);
@@ -403,6 +417,7 @@ static int devonf_ioctl(unsigned int cmd, unsigned long arg)
     case FLASH_IOC_SET_DUTY:
         pr_debug("FLASH_IOC_SET_DUTY(%d): %d\n",
                 channel, (int)fl_arg->arg);
+        devonf_current_level = devonf_verify_level(fl_arg->arg);
         devonf_set_level(fl_arg->arg, &flash_opdata);
         break;
 
