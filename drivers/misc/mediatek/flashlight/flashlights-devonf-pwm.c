@@ -67,6 +67,7 @@ static struct regmap *pwm_src_regmap;
 
 /* define mutex and work queue */
 static DEFINE_MUTEX(devonf_flashlight_mutex);
+static DEFINE_MUTEX(devonf_op_mutex);
 static struct work_struct devonf_work;
 
 /* define pinctrl */
@@ -101,13 +102,17 @@ struct devonf_flash_operation_data {
     enum devonf_flash_opcode opcode;
     enum devonf_flash_pwm pwm_state;
     u32 flash_current;
+    enum devonf_flash_opcode active_opcode;
+    u32 active_current;
 };
 
 /* define flash operation data */
 static struct devonf_flash_operation_data flash_opdata = {
-    .opcode        = DEVONF_FLASH_OP_NULL,
-    .pwm_state     = DEVONF_FLASH_PWM_OFF,
-    .flash_current = 0,
+    .opcode         = DEVONF_FLASH_OP_NULL,
+    .pwm_state      = DEVONF_FLASH_PWM_OFF,
+    .flash_current  = 0,
+    .active_opcode  = DEVONF_FLASH_OP_NULL,
+    .active_current = 0,
 };
 
 /******************************************************************************
@@ -305,42 +310,79 @@ static int devonf_set_level(int level, struct devonf_flash_operation_data *fl_op
 /* flashlight enable function */
 static int devonf_enable(struct devonf_flash_operation_data *fl_opdata)
 {
-    enum devonf_flash_opcode opcode = fl_opdata->opcode;
-    u32 flash_current = fl_opdata->flash_current;
+    enum devonf_flash_opcode opcode;
+    u32 flash_current;
+    int ret = 0;
+
+    mutex_lock(&devonf_op_mutex);
+    opcode = fl_opdata->opcode;
+    flash_current = fl_opdata->flash_current;
 
     /* wrap enable function */
     switch (opcode)
     {
     case DEVONF_FLASH_OP_FIRELOW:
+        if (fl_opdata->pwm_state == DEVONF_FLASH_PWM_ON &&
+                fl_opdata->active_opcode == DEVONF_FLASH_OP_FIRELOW) {
+            if (fl_opdata->active_current != flash_current) {
+                devonf_flashlight_set_pwm(DEVONF_PWM_NUMBER,
+                        flash_current, FLASH_FIRE_LOW_MAXCURRENT);
+                fl_opdata->active_current = flash_current;
+            }
+            break;
+        }
+        if (fl_opdata->pwm_state == DEVONF_FLASH_PWM_ON) {
+            mt_pwm_disable(DEVONF_PWM_NUMBER, true);
+            fl_opdata->pwm_state = DEVONF_FLASH_PWM_OFF;
+        }
         devonf_pinctrl_set(DEVONF_PINCTRL_PIN_GPIO, DEVONF_PINCTRL_PINSTATE_LOW);
         devonf_pinctrl_set(DEVONF_PINCTRL_PIN_PWM, DEVONF_PINCTRL_PINSTATE_HIGH);
         os_mdelay(6);
-        devonf_pinctrl_set(DEVONF_PINCTRL_PIN_PWM_EN, DEVONF_PINCTRL_PINSTATE_HIGH);
         devonf_flashlight_set_pwm(DEVONF_PWM_NUMBER, flash_current, FLASH_FIRE_LOW_MAXCURRENT);
+        devonf_pinctrl_set(DEVONF_PINCTRL_PIN_PWM_EN, DEVONF_PINCTRL_PINSTATE_HIGH);
+        fl_opdata->active_opcode = DEVONF_FLASH_OP_FIRELOW;
+        fl_opdata->active_current = flash_current;
         break;
     case DEVONF_FLASH_OP_FIREHIGH:
+        if (fl_opdata->pwm_state == DEVONF_FLASH_PWM_ON &&
+                fl_opdata->active_opcode == DEVONF_FLASH_OP_FIREHIGH) {
+            if (fl_opdata->active_current != flash_current) {
+                devonf_flashlight_set_pwm(DEVONF_PWM_NUMBER,
+                        flash_current, FLASH_FIRE_HIGH_MAXCURRENT);
+                fl_opdata->active_current = flash_current;
+            }
+            break;
+        }
         devonf_pinctrl_set(DEVONF_PINCTRL_PIN_GPIO, DEVONF_PINCTRL_PINSTATE_HIGH);
-        devonf_pinctrl_set(DEVONF_PINCTRL_PIN_PWM_EN, DEVONF_PINCTRL_PINSTATE_HIGH);
         devonf_flashlight_set_pwm(DEVONF_PWM_NUMBER, flash_current, FLASH_FIRE_HIGH_MAXCURRENT);
+        devonf_pinctrl_set(DEVONF_PINCTRL_PIN_PWM_EN, DEVONF_PINCTRL_PINSTATE_HIGH);
+        fl_opdata->active_opcode = DEVONF_FLASH_OP_FIREHIGH;
+        fl_opdata->active_current = flash_current;
         break;
     default:
         pr_err("Flash opcode is error,failed to enable flashlight.\n");
-        return -1;
+        ret = -1;
+        break;
     }
-    return 0;
+    mutex_unlock(&devonf_op_mutex);
+    return ret;
 }
 
 /* flashlight disable function */
 static int devonf_disable(struct devonf_flash_operation_data *fl_opdata)
 {
+    mutex_lock(&devonf_op_mutex);
     /* wrap disable function */
     if (fl_opdata->pwm_state == DEVONF_FLASH_PWM_ON) {
         mt_pwm_disable(DEVONF_PWM_NUMBER, true);
         fl_opdata->pwm_state = DEVONF_FLASH_PWM_OFF;
         devonf_pinctrl_set(DEVONF_PINCTRL_PIN_PWM_EN, DEVONF_PINCTRL_PINSTATE_LOW);
     }
+    fl_opdata->active_opcode = DEVONF_FLASH_OP_NULL;
+    fl_opdata->active_current = 0;
     devonf_pinctrl_set(DEVONF_PINCTRL_PIN_PWM, DEVONF_PINCTRL_PINSTATE_LOW);
     devonf_pinctrl_set(DEVONF_PINCTRL_PIN_GPIO, DEVONF_PINCTRL_PINSTATE_LOW);
+    mutex_unlock(&devonf_op_mutex);
     return 0;
 }
 
@@ -417,8 +459,10 @@ static int devonf_ioctl(unsigned int cmd, unsigned long arg)
     case FLASH_IOC_SET_DUTY:
         pr_debug("FLASH_IOC_SET_DUTY(%d): %d\n",
                 channel, (int)fl_arg->arg);
+        mutex_lock(&devonf_op_mutex);
         devonf_current_level = devonf_verify_level(fl_arg->arg);
         devonf_set_level(fl_arg->arg, &flash_opdata);
+        mutex_unlock(&devonf_op_mutex);
         break;
 
     case FLASH_IOC_SET_ONOFF:
